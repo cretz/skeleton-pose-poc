@@ -1,0 +1,49 @@
+import * as THREE from 'three';
+import { clampBone } from './constraints';
+
+const MAX_ROTATION_PER_STEP = 0.15; // radians per iteration (~8.5°)
+
+export function solveCCDIK(
+  chain: THREE.Bone[],
+  targetWorld: THREE.Vector3,
+  iterations = 10,
+) {
+  const effector = chain[0];
+  const startPos = new THREE.Vector3();
+  effector.getWorldPosition(startPos);
+  if (startPos.distanceTo(targetWorld) < 0.005) return;
+
+  for (let iter = 0; iter < iterations; iter++) {
+    for (let i = 1; i < chain.length; i++) {
+      const bone = chain[i];
+      const effectorPos = new THREE.Vector3();
+      effector.getWorldPosition(effectorPos);
+      const bonePos = new THREE.Vector3();
+      bone.getWorldPosition(bonePos);
+
+      const toEffector = effectorPos.clone().sub(bonePos).normalize();
+      const toTarget = targetWorld.clone().sub(bonePos).normalize();
+      const quat = new THREE.Quaternion().setFromUnitVectors(toEffector, toTarget);
+
+      // Dampen rotation
+      const angle = quat.angleTo(new THREE.Quaternion());
+      if (angle > MAX_ROTATION_PER_STEP) {
+        quat.slerp(new THREE.Quaternion(), 1.0 - MAX_ROTATION_PER_STEP / angle);
+      }
+
+      // Convert to bone-local space and apply
+      const parentWorldQuat = new THREE.Quaternion();
+      bone.parent?.getWorldQuaternion(parentWorldQuat);
+      const parentInv = parentWorldQuat.clone().invert();
+      const localQuat = parentInv.clone().multiply(quat).multiply(parentWorldQuat);
+      bone.quaternion.premultiply(localQuat);
+
+      clampBone(bone);
+      bone.updateMatrixWorld(true);
+    }
+
+    const effectorPos = new THREE.Vector3();
+    effector.getWorldPosition(effectorPos);
+    if (effectorPos.distanceTo(targetWorld) < 0.005) break;
+  }
+}

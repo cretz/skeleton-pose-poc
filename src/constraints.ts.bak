@@ -1,0 +1,87 @@
+import * as THREE from 'three';
+
+export interface JointConstraint {
+  minX: number; maxX: number;
+  minY: number; maxY: number;
+  minZ: number; maxZ: number;
+}
+
+// Approximate anatomical limits based on Mixamo skeleton bone axes.
+// All values in radians, relative to T-pose rest quaternion.
+// Axis meanings per bone group (from world-space axis analysis):
+//   Spine/neck/head: X = forward/back bend, Y = twist, Z = side bend
+//   Arms: bone-local axes are rotated, see inline comments
+//   Legs: localX = -world X, localY = -world Y (down), localZ = +world Z (forward)
+// Permissive constraints — axis conventions need re-analysis for Beta_Surface skeleton.
+// Using wide symmetric ranges so posing feels natural; will tighten once axes are mapped.
+export const JOINT_CONSTRAINTS: Record<string, JointConstraint> = {
+  // Knees: hinge, allow flexion in both X directions (axis not yet mapped for this skeleton)
+  'mixamorigLeftLeg':     { minX: -2.5, maxX: 2.5, minY: -0.2, maxY: 0.2, minZ: -0.2, maxZ: 0.2 },
+  'mixamorigRightLeg':    { minX: -2.5, maxX: 2.5, minY: -0.2, maxY: 0.2, minZ: -0.2, maxZ: 0.2 },
+  // Upper legs: generous ball joint
+  'mixamorigLeftUpLeg':   { minX: -2.0, maxX: 2.0, minY: -1.0, maxY: 1.0, minZ: -1.0, maxZ: 1.0 },
+  'mixamorigRightUpLeg':  { minX: -2.0, maxX: 2.0, minY: -1.0, maxY: 1.0, minZ: -1.0, maxZ: 1.0 },
+  // Elbows: allow full flexion/extension range in all directions
+  'mixamorigLeftForeArm':  { minX: -2.6, maxX: 2.6, minY: -0.3, maxY: 0.3, minZ: -0.5, maxZ: 0.5 },
+  'mixamorigRightForeArm': { minX: -2.6, maxX: 2.6, minY: -0.3, maxY: 0.3, minZ: -0.5, maxZ: 0.5 },
+  // Shoulders: generous ball joint
+  'mixamorigLeftArm':    { minX: -2.0, maxX: 2.0, minY: -1.5, maxY: 1.5, minZ: -2.0, maxZ: 2.0 },
+  'mixamorigRightArm':   { minX: -2.0, maxX: 2.0, minY: -1.5, maxY: 1.5, minZ: -2.0, maxZ: 2.0 },
+  // Spine
+  'mixamorigSpine1':     { minX: -0.6, maxX: 0.6, minY: -0.5, maxY: 0.5, minZ: -0.5, maxZ: 0.5 },
+  'mixamorigSpine2':     { minX: -0.5, maxX: 0.5, minY: -0.5, maxY: 0.5, minZ: -0.4, maxZ: 0.4 },
+  // Neck / head
+  'mixamorigNeck':       { minX: -0.7, maxX: 0.7, minY: -0.8, maxY: 0.8, minZ: -0.5, maxZ: 0.5 },
+  'mixamorigHead':       { minX: -0.5, maxX: 0.5, minY: -0.7, maxY: 0.7, minZ: -0.4, maxZ: 0.4 },
+  // Ankles
+  'mixamorigLeftFoot':   { minX: -0.8, maxX: 0.8, minY: -0.5, maxY: 0.5, minZ: -0.5, maxZ: 0.5 },
+  'mixamorigRightFoot':  { minX: -0.8, maxX: 0.8, minY: -0.5, maxY: 0.5, minZ: -0.5, maxZ: 0.5 },
+  // Wrists
+  'mixamorigLeftHand':   { minX: -1.0, maxX: 1.0, minY: -0.5, maxY: 0.5, minZ: -1.0, maxZ: 1.0 },
+  'mixamorigRightHand':  { minX: -1.0, maxX: 1.0, minY: -0.5, maxY: 0.5, minZ: -1.0, maxZ: 1.0 },
+};
+
+// Store rest-pose quaternions so we can clamp relative to them
+const _restQuats = new Map<string, THREE.Quaternion>();
+const _euler = new THREE.Euler();
+const _deltaQuat = new THREE.Quaternion();
+const _restInv = new THREE.Quaternion();
+
+/** Call once after model load to capture rest-pose quaternions */
+export function setRestPose(bones: THREE.Bone[]) {
+  for (const bone of bones) {
+    if (JOINT_CONSTRAINTS[bone.name]) {
+      _restQuats.set(bone.name, bone.quaternion.clone());
+    }
+  }
+}
+
+export function clampBone(bone: THREE.Bone) {
+  const c = JOINT_CONSTRAINTS[bone.name];
+  if (!c) return;
+
+  const rest = _restQuats.get(bone.name);
+  if (!rest) {
+    // No rest pose captured — clamp absolute (fallback)
+    _euler.setFromQuaternion(bone.quaternion, 'XYZ');
+    _euler.x = THREE.MathUtils.clamp(_euler.x, c.minX, c.maxX);
+    _euler.y = THREE.MathUtils.clamp(_euler.y, c.minY, c.maxY);
+    _euler.z = THREE.MathUtils.clamp(_euler.z, c.minZ, c.maxZ);
+    bone.quaternion.setFromEuler(_euler);
+    return;
+  }
+
+  // Compute delta from rest: delta = restInv * current
+  _restInv.copy(rest).invert();
+  _deltaQuat.copy(_restInv).multiply(bone.quaternion);
+
+  // Clamp the delta
+  _euler.setFromQuaternion(_deltaQuat, 'XYZ');
+  _euler.x = THREE.MathUtils.clamp(_euler.x, c.minX, c.maxX);
+  _euler.y = THREE.MathUtils.clamp(_euler.y, c.minY, c.maxY);
+  _euler.z = THREE.MathUtils.clamp(_euler.z, c.minZ, c.maxZ);
+  _deltaQuat.setFromEuler(_euler);
+
+  // Reconstruct: current = rest * clampedDelta
+  bone.quaternion.copy(rest).multiply(_deltaQuat);
+}
